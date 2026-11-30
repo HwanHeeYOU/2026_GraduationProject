@@ -81,22 +81,7 @@ export default function ExportButton({ projectId, projectName, hasIncomplete }: 
           <Download size={14} />
           HWPX 다운로드 (업로드 양식)
         </button>
-        <button
-          onClick={() => handleClick('docx')}
-          disabled={loading}
-          className="glass-button flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm text-white font-medium disabled:opacity-60"
-        >
-          <Download size={14} />
-          DOCX 다운로드
-        </button>
-        <button
-          onClick={() => handleClick('pdf')}
-          disabled={loading}
-          className="glass-button flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm text-white font-medium disabled:opacity-60"
-        >
-          <Download size={14} />
-          PDF 다운로드
-        </button>
+        {/* DOCX·PDF 버튼은 숨김: AI 초안이 아닌 모듈 카드 내용만 내보내고, PDF는 한글 글꼴이 없음 */}
       </div>
 
       {/* 미완성 항목 확인 다이얼로그 */}

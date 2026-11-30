@@ -7,7 +7,8 @@
  */
 
 /** 문항 청크 하나에 실어 보낼 자연어 입력의 최대 글자 수 */
-export const NATURAL_INPUT_MAX_CHARS = 12000
+// 12,000자였을 때는 계획서 전체를 붙여넣으면 참고문헌·연구절차처럼 문항 단어가 없는 문단이 잘려 나갔다.
+export const NATURAL_INPUT_MAX_CHARS = 40000
 
 /** 문단 하나의 최대 길이 (긴 줄은 이 길이로 쪼개 점수를 매긴다) */
 const SEGMENT_MAX_CHARS = 600

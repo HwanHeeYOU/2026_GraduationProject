@@ -920,6 +920,40 @@ export async function fillHwpx(template: Buffer, items: HwpxFillItem[]): Promise
     }
     pending = failed
   }
+  // 2.5차: AI 가 칸 안의 안내문("(…간략하게 기재하십시오)")을 문항으로 뽑은 경우. 파란 안내문은 라벨 후보에서 빠지므로,
+  // 안내문뿐인 칸과 문항이 비슷하면 그 칸 자체가 답을 쓸 자리다.
+  if (pending.length > 0) {
+    const guideCells = Array.from(docs.values())
+      .flatMap((doc) => descendants(doc.documentElement, 'tc').map((tc) => ({ doc, tc })))
+      .filter(({ tc }) => {
+        if (descendants(tc, 'tbl').length > 0) return false
+        const kinds = cellParas(tc).map((p) => classifyPara(p, style))
+        return kinds.includes('guide') && kinds.every((k) => k === 'guide' || k === 'blank')
+      })
+      .map((c) => {
+        // 같은 줄 바로 왼쪽 칸의 이름("동의", "안전대책 및 보상")
+        const tbl = closest(c.tc, 'tbl')
+        const grid = tbl ? buildGrid(tbl) : null
+        const at = grid?.byTc.get(c.tc)
+        const left = grid && at ? grid.at.get(`${at.row},${at.col - 1}`) : undefined
+        return { ...c, n: norm(cellText(c.tc)), label: left ? norm(cellText(left.tc)) : '' }
+      })
+    const filledCells = new Set<Element>()
+    pending = pending.filter((w) => {
+      let best: (typeof guideCells)[number] | null = null
+      let bestScore = RELAXED_THRESHOLD
+      for (const c of guideCells) {
+        if (filledCells.has(c.tc)) continue
+        // 문항에 왼쪽 칸 이름이 그대로 들어 있으면 안내문 글자 유사도보다 확실한 근거다
+        const s = c.label.length >= 2 && w.nq.includes(c.label) ? 1 + c.label.length : similarity(c.n, w.nq)
+        if (s >= bestScore) { best = c; bestScore = s }
+      }
+      if (!best || !fillCell(best.doc, best.tc, 'guide', w.lines, style)) return true
+      filledCells.add(best.tc)
+      filled++
+      return false
+    })
+  }
   // 3차: 제목 구역 매칭. 문항 단어가 전부 어떤 제목 구역(제목 + 그 아래 안내문)에 들어 있으면 그 제목 아래에 넣는다.
   //  예) "개인정보 수집 항목", "개인정보 제공 여부" → "4) 개인정보 보호 및 제공에 관한 사항" 구역 (안내문에 두 말이 모두 있음)
   //      "안전대책과 보상" → "2) 연구참여로 발생할 수 있는 위험 및 손실에 대한 안전대책과 보상"

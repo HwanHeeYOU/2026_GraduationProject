@@ -14,7 +14,7 @@ describe('fitNaturalInput', () => {
   })
 
   it('한도를 넘으면 문항과 관련 있는 문단을 우선 남기고 한도를 지킨다', () => {
-    const text = filler(200) + '\n연락처 휴대전화 010-1234-5678, 이메일 minsu@example.com\n학력: 2008 한국대 학사\n' + filler(100)
+    const text = filler(500) + '\n연락처 휴대전화 010-1234-5678, 이메일 minsu@example.com\n학력: 2008 한국대 학사\n' + filler(100)
     expect(text.length).toBeGreaterThan(NATURAL_INPUT_MAX_CHARS)
     const out = fitNaturalInput(text, ['연락처', '이메일', '학력 (기간 / 학교 / 학위명) - 여러 건 입력'])
     expect(out).toContain('010-1234-5678')

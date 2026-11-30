@@ -454,7 +454,7 @@ export default function ReviewClient({
               )
             })}
 
-            {/* 문서 내보내기 (HWPX / DOCX / PDF) */}
+            {/* 문서 내보내기 (HWPX) */}
             <div className="glass-card p-5 space-y-3">
               <h2 className="text-sm font-semibold text-white flex items-center gap-1.5">
                 <FileText size={13} className="text-blue-300" /> 문서 내보내기
