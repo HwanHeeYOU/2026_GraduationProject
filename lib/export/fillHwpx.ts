@@ -748,7 +748,9 @@ export async function fillHwpx(template: Buffer, items: HwpxFillItem[]): Promise
       skippedMissing.push(it.question)
       continue
     }
-    work.push({ question: it.question, lines: splitLines(answer), nq: norm(it.question) })
+    // "직위 (교수 / 학부생 / 기타)" 처럼 붙은 선택지 목록은 라벨 비교에서 뺀다
+    const nq = norm(it.question.replace(/[(（][^()（）]*\/[^()（）]*[)）]/g, ''))
+    work.push({ question: it.question, lines: splitLines(answer), nq })
   }
 
   // 문항처럼 보이는 문단 (표에서 "머리글 행"인지 판별할 때 사용)
@@ -1287,9 +1289,16 @@ function place(
   style: StyleInfo,
   multi = false,
 ): boolean {
+  if (!p.parentNode) return false // 앞 답변이 칸을 통째로 바꾸며 지운 문단
   const tc = closest(p, 'tc')
   const tbl = tc ? closest(tc, 'tbl') : null
   if (tc && tbl) {
+    // 문항이 소제목 칸 안의 소제목이면 그 아래에 넣는다 (아래 칸은 다른 항목 자리)
+    if (skeletonHeadings(tc).includes(p)) {
+      fillSkeleton(doc, tc, p, lines)
+      return true
+    }
+
     // 문항 자체가 한 셀 안의 여러 하위 라벨("휴대전화 :", "연구실 :") 중 하나면 그 라벨 뒤에 바로 이어 붙인다
     if (
       classifyPara(p, style) === 'sublabel' &&
@@ -1304,6 +1313,13 @@ function place(
     const origin = grid.byTc.get(tc)
     if (!origin) return false
     const classify: Classify = (c) => classifyCell(c, isQuestionCell, style)
+
+    // 라벨("방법") 바로 오른쪽이 소제목 칸이고 답변에 그 소제목들이 들어 있으면 그 칸을 답변으로 바꾼다
+    const next = grid.at.get(`${origin.row},${origin.col + origin.colSpan}`)
+    if (next && hasHeadings(skeletonHeadings(next.tc), lines)) {
+      fillSkeleton(doc, next.tc, null, lines)
+      return true
+    }
 
     const right = findRight(grid, origin, classify, isQuestionCell)
     if (right && right !== 'blocked') return fillCell(doc, right.tc, right.kind, lines, style)
@@ -1322,6 +1338,55 @@ function place(
   }
   fillInline(doc, p, lines)
   return true
+}
+
+const skeletonCache = new WeakMap<Element, Element[]>()
+
+/**
+ * 번호 붙은 소제목만 2개 이상 적힌 칸("1. 연구절차 / 2. 관찰항목")의 소제목 문단. 그런 칸이 아니면 빈 배열.
+ * 답을 넣은 뒤에도 같은 판정이 나오도록 처음 본 결과를 기억한다.
+ */
+function skeletonHeadings(tc: Element): Element[] {
+  let heads = skeletonCache.get(tc)
+  if (!heads) {
+    const filled = cellParas(tc).filter((p) => ownText(p).trim())
+    const ok =
+      descendants(tc, 'tbl').length === 0 &&
+      filled.length >= 2 &&
+      filled.every((p) => ownText(p).trim().length <= 40 && HEADING_RE.test(ownText(p)))
+    heads = ok ? filled : []
+    skeletonCache.set(tc, heads)
+  }
+  return heads
+}
+
+/** 답변에 칸의 소제목이 2개 이상 들어 있는가 */
+function hasHeadings(heads: Element[], lines: string[]): boolean {
+  const own = new Set(lines.map(norm))
+  return heads.filter((h) => own.has(norm(ownText(h)))).length >= 2
+}
+
+/** 소제목 칸에 쓴다. 답변이 소제목까지 갖췄으면 칸 전체를 바꾸고, 아니면 heading 바로 아래에 넣는다. */
+function fillSkeleton(doc: Document, tc: Element, heading: Element | null, lines: string[]) {
+  const paras = cellParas(tc)
+  let ref: Element
+  let rest = lines
+  if (!heading || hasHeadings(skeletonHeadings(tc), lines)) {
+    ref = paras[0]
+    for (const p of paras.slice(1)) p.parentNode?.removeChild(p)
+    setParaText(doc, ref, lines[0])
+    rest = lines.slice(1)
+  } else {
+    const blank = paras[paras.indexOf(heading) + 1]
+    if (blank && !ownText(blank).trim()) {
+      setParaText(doc, blank, lines[0])
+      ref = blank
+      rest = lines.slice(1)
+    } else {
+      ref = heading
+    }
+  }
+  for (const line of rest) ref = insertParaAfter(doc, ref, line)
 }
 
 /** 답변을 건 단위로 나눈다. 한 줄뿐이고 " / " 로 이어져 있으면 그 기준으로 나눈다. */

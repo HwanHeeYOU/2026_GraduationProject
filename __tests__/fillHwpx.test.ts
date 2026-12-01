@@ -305,6 +305,15 @@ describe('fillHwpx', () => {
     expect(texts).toContain('□ 교수     □ 박사과정 대학원생     □ 석사과정 대학원생')
   })
 
+  it('문항 뒤에 괄호로 선택지가 붙어도 직위 칸을 찾아 체크한다', async () => {
+    const r = await fillHwpx(await makeHwpx(peopleTable()), [
+      { question: '연구책임자 직위 (교수 / 박사과정 대학원생 / 석사과정 대학원생 / 학부생 / 기타)', answer: '교수' },
+    ])
+    const { texts } = await readSection(r.buffer)
+    expect(texts).toContain('☑ 교수     □ 박사과정 대학원생     □ 석사과정 대학원생')
+    expect(r.unmatched).toEqual([])
+  })
+
   it('"석사과정 대학원생" 처럼 항목 이름과 같은 답변은 그 항목만 체크한다', async () => {
     const tpl = await makeHwpx(peopleTable())
     const r = await fillHwpx(tpl, [{ question: '연구책임자 직위', answer: '석사과정 대학원생' }])
@@ -591,6 +600,37 @@ describe('fillHwpx', () => {
     const { texts } = await readSection(r.buffer)
     expect(texts).toEqual(['연구대상자 선정 기준 및 제외 기준', '만 19세 이상 성인'])
     expect(r.unmatched).toEqual([])
+  })
+
+  // 요약서(별지 16호)의 "방법" 칸: 소제목만 적혀 있고 그 아래 칸은 "선정 및 제외기준" 자리
+  const skeleton = () => {
+    const multiCell = (col: number, row: number, lines: string[]) =>
+      `<hp:tc><hp:subList>${lines.map((l) => para(l)).join('')}</hp:subList><hp:cellAddr colAddr="${col}" rowAddr="${row}"/></hp:tc>`
+    return tbl(
+      tr(cell(0, 0, '방법'), multiCell(1, 0, ['1. 연구절차', '', '2. 관찰항목', ''])),
+      tr(cell(0, 1, '대상자 선정 및 제외기준'), cell(1, 1, ''))
+    )
+  }
+
+  it('소제목만 있는 칸은 답변을 해당 소제목 아래에 넣고, 아래 칸을 건드리지 않는다', async () => {
+    const r = await fillHwpx(await makeHwpx(skeleton()), [
+      { question: '연구절차', answer: '절차 내용' },
+      { question: '관찰항목', answer: '관찰 내용' },
+      { question: '대상자 선정 및 제외기준', answer: '선정 내용' },
+    ])
+    const { texts } = await readSection(r.buffer)
+    expect(texts).toEqual([
+      '방법', '1. 연구절차', '절차 내용', '2. 관찰항목', '관찰 내용', '대상자 선정 및 제외기준', '선정 내용',
+    ])
+    expect(r.unmatched).toEqual([])
+  })
+
+  it('답변에 소제목이 모두 들어 있으면 소제목 칸 전체를 답변으로 바꾼다', async () => {
+    const r = await fillHwpx(await makeHwpx(skeleton()), [
+      { question: '연구절차', answer: '1. 연구절차\n절차 내용\n2. 관찰항목\n관찰 내용' },
+    ])
+    const { texts } = await readSection(r.buffer)
+    expect(texts).toEqual(['방법', '1. 연구절차', '절차 내용', '2. 관찰항목', '관찰 내용', '대상자 선정 및 제외기준'])
   })
 })
 
