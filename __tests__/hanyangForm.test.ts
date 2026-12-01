@@ -80,3 +80,20 @@ describe('14호 서식 제목 직접 채움', () => {
     }
   })
 })
+
+describe('요약서 "연구 > 방법" 표', () => {
+  it('여러 줄 답이어도 행을 복제하지 않고 해당 칸에 넣는다', async () => {
+    const c = (row: number, col: number, text: string, rowSpan = 1) =>
+      `<hp:tc><hp:subList>${p(text)}</hp:subList><hp:cellAddr colAddr="${col}" rowAddr="${row}"/><hp:cellSpan colSpan="1" rowSpan="${rowSpan}"/><hp:cellSz width="1000" height="500"/></hp:tc>`
+    const body = tbl(c(0, 0, '연구', 2) + c(0, 1, '배경 및 목적') + c(0, 2, ''), c(1, 1, '방법') + c(1, 2, ''))
+    const { r, xml, text } = await run(body, '', [
+      { question: '연구 배경 및 목적', answer: '배경\n목적' },
+      { question: '연구 방법 (1. 연구절차 / 2. 관찰항목 / 3. 자료분석)', answer: '절차\n관찰\n분석\n기타' },
+    ])
+    expect((xml.match(/<hp:tr>/g) ?? []).length).toBe(2)
+    expect(text.split('\n').map((l) => l.trim()).filter(Boolean)).toEqual(
+      ['연구', '배경 및 목적', '배경', '목적', '방법', '절차', '관찰', '분석', '기타'],
+    )
+    expect(r.unmatched).toEqual([])
+  })
+})

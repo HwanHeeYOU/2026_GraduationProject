@@ -765,6 +765,11 @@ export async function fillHwpx(
     work = work.filter((w) => !/추진계획/.test(w.nq))
   }
 
+  // 버전을 입력에서 직접 채우는 양식이면 버전 문항의 답("해당 사항 없음" 등)은 넣지 않는다
+  if (hanyangKind(Array.from(docs.values())) && /ver\s*\d/i.test(naturalInput)) {
+    work = work.filter((w) => !/^(문서)?버전|^ver/.test(w.nq))
+  }
+
   // 문항처럼 보이는 문단 (표에서 "머리글 행"인지 판별할 때 사용)
   const looksLikeQuestion = new Set<Element>()
   for (const c of cands) {
@@ -821,6 +826,8 @@ export async function fillHwpx(
   const claim = (nq: string): GroupedSlot | null => {
     for (const hit of groupedLabelCandidates(sectionDocs, nq)) {
       if (usedSubs.has(hit.tc)) continue
+      // 사람 목록 표(연구책임자·공동연구자·연구원 …)만 해당. 요약서의 "연구 > 방법" 을 사람처럼 다루면 줄 수만큼 행이 복제된다
+      if (!/연구자|책임자|연구원|담당|교수|인적|대표/.test(norm(cellText(hit.g.tc)))) continue
       usedSubs.add(hit.tc)
       return hit
     }
