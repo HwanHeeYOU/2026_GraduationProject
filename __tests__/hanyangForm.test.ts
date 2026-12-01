@@ -1,0 +1,82 @@
+// @vitest-environment node
+import { describe, it, expect } from 'vitest'
+import JSZip from 'jszip'
+import { fillHwpx } from '@/lib/export/fillHwpx'
+import { parseSchedule } from '@/lib/export/hanyangForm'
+
+const NS = 'xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"'
+const p = (...ts: string[]) => `<hp:p>${ts.map((t) => `<hp:run charPrIDRef="0"><hp:t>${t}</hp:t></hp:run>`).join('')}</hp:p>`
+const tc = (row: number, col: number, ...paras: string[]) =>
+  `<hp:tc><hp:subList>${paras.join('')}</hp:subList><hp:cellAddr colAddr="${col}" rowAddr="${row}"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/></hp:tc>`
+const tbl = (...rows: string[]) =>
+  `<hp:p><hp:run charPrIDRef="0"><hp:tbl rowCnt="${rows.length}" colCnt="2"><hp:sz width="13000" height="1000"/>${rows.map((r) => `<hp:tr>${r}</hp:tr>`).join('')}</hp:tbl></hp:run></hp:p>`
+
+async function run(body: string, input: string, items: Array<{ question: string; answer: string }> = []) {
+  const zip = new JSZip()
+  zip.file('Contents/section0.xml', `<?xml version="1.0"?><hs:sec ${NS}>${body}</hs:sec>`)
+  const r = await fillHwpx(await zip.generateAsync({ type: 'nodebuffer' }), items, input)
+  const xml = await (await JSZip.loadAsync(r.buffer)).files['Contents/section0.xml'].async('text')
+  return { r, xml, text: xml.replace(/<\/hp:p>/g, '\n').replace(/<[^>]+>/g, '') }
+}
+
+describe('parseSchedule', () => {
+  it('연도별 작업과 월을 뽑는다', () => {
+    expect(parseSchedule('2025년 (IRB 승인 후 ~ 12월): 설계(9~10월), 수행(3~4월, 9월 등 진행)')).toEqual([
+      { label: '2025년', tasks: [{ name: '설계', months: [9, 10] }, { name: '수행', months: [3, 4, 9] }] },
+    ])
+  })
+})
+
+describe('한양대 14호', () => {
+  const body = p('별지 제14호') + p('    ver    ') +
+    tbl(tc(0, 0, p('연구추진계획')) + tc(0, 1, p('월')), tc(1, 0, p('')) + tc(1, 1, p('●')))
+  const input = '연구 계획서: ver 4\n\n연구추진계획\n\n2025년: 설계(2월)\n'
+
+  it('버전과 월별 추진계획 표를 채우고, 해당 문항은 글로 또 넣지 않는다', async () => {
+    const { r, xml, text } = await run(body, input, [{ question: '연구추진계획', answer: '2025년: 설계(2월)' }])
+    expect(text).toContain('ver 4')
+    expect(xml).toContain('colCnt="13"')
+    expect(text).toContain('설계')
+    expect(text).not.toContain('2025년: 설계(2월)')
+    expect((text.match(/●/g) ?? []).length).toBe(1)
+    expect(r.unmatched).toEqual([])
+  })
+
+  it('입력이 없으면 양식을 바꾸지 않는다', async () => {
+    const { text } = await run(body, '')
+    expect(text).toContain('연구추진계획')
+    expect(text).not.toContain('ver 4')
+  })
+})
+
+describe('한양대 16호', () => {
+  const body = p('별지 제16호') + p('연구계획 요약서 (', 'ver    ', ')*') +
+    tbl(
+      tc(0, 0, p('연구유형')) + tc(0, 1, p('□', '인간대상연구')),
+      tc(1, 0, p('성명')) + tc(1, 1, p('')),
+      tc(2, 0, p('직접조작')) + tc(2, 1, p('□', '음식/식품  ', '□', '운동'), p('□', '기타(      )')),
+    )
+  const input = '연구 계획 요약서: ver 3\n연구 계획서: ver 4\n\n연구책임자 성명\n\n홍길동\n\n연구유형\n\n인간대상연구\n\n중재연구 유형\n\n직접조작: 기타 (뇌 자극)\n'
+
+  it('조각으로 나뉜 버전·체크박스와 빈 성명 칸을 채운다', async () => {
+    const { text } = await run(body, input.replace('요약서', '요약서').replace('계획 요약서', '계획 요약서'))
+    expect(text).toContain('(ver 3)')
+    expect(text).toContain('☑인간대상연구')
+    expect(text).toContain('홍길동')
+    expect(text).toContain('☑기타(뇌 자극)')
+    expect(text).toContain('□음식/식품')
+  })
+})
+
+describe('14호 서식 제목 직접 채움', () => {
+  const body = ['별지 제14호', '1) 연구대상자', '2) 관찰 항목'].map((t) => p(t)).join('')
+  const input = '연구대상자 선정기준\n\n성인\n\n관찰 항목\n\n신호\n'
+
+  it('문항이 없어도 입력 원문을 넣고, 같은 제목의 LLM 답은 겹쳐 넣지 않는다', async () => {
+    for (const items of [[], [{ question: '관찰 항목', answer: 'LLM 답' }]]) {
+      const { r, text } = await run(body, input, items)
+      expect(text.split('\n').map((l) => l.trim()).filter(Boolean)).toEqual(['별지 제14호', '1) 연구대상자', '성인', '2) 관찰 항목', '신호'])
+      expect(r.unmatched).toEqual([])
+    }
+  })
+})

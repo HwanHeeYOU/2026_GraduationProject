@@ -14,7 +14,8 @@ async function exportHwpx(
   cols: { formDraftJson: string | null; draftOutputJson: string | null; userInputJson: string | null },
 ) {
   // 새 컬럼(draftOutputJson) 우선, 예전 프로젝트는 formDraftJson 의 legacy 형태도 읽는다
-  const output = parseStoredDraft(cols).output
+  const stored = parseStoredDraft(cols)
+  const output = stored.output
   if (!output) {
     return NextResponse.json(
       { error: 'Unprocessable', message: '작성된 초안이 없습니다. 먼저 문항별 초안을 생성해 주세요.' },
@@ -38,7 +39,9 @@ async function exportHwpx(
     for (const tpl of templates) {
       const section = output.sections.find((s) => s.fileName === tpl.fileName)
       if (!section) continue
-      const r = await fillHwpx(Buffer.from(tpl.data), section.items)
+      const r = await fillHwpx(
+        Buffer.from(tpl.data), section.items, stored.userInput?.naturalLanguageInput ?? '',
+      )
       results.push({ fileName: tpl.fileName.replace(/\.hwp$/i, '.hwpx'), buffer: r.buffer, unmatched: r.unmatched.length, filled: r.filled })
     }
     if (results.length === 0) {

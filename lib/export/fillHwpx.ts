@@ -15,6 +15,8 @@
  *  4) 위치를 못 찾은 문항은 문서 맨 끝에 모아서 붙여 답변이 유실되지 않게 한다.
  *  원본의 서식(charPr/paraPr)·표 구조는 그대로 두고 텍스트만 건드린다.
  */
+import { applyHanyangForm, hanyangKind, parseSchedule, planBlocks } from './hanyangForm'
+import { parseSections } from '@/lib/irb/sectionCopy'
 import JSZip from 'jszip'
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom'
 
@@ -709,7 +711,12 @@ function splitLines(answer: string): string[] {
   return lines.length ? lines : ['']
 }
 
-export async function fillHwpx(template: Buffer, items: HwpxFillItem[]): Promise<HwpxFillResult> {
+export async function fillHwpx(
+  template: Buffer,
+  items: HwpxFillItem[],
+  /** 사용자의 자연어 입력 원문. 한양대 14·16호 전용 채움에 쓴다 */
+  naturalInput = '',
+): Promise<HwpxFillResult> {
   const zip = await JSZip.loadAsync(template)
   const sectionNames = Object.keys(zip.files)
     .filter((n) => SECTION_RE.test(n))
@@ -741,7 +748,7 @@ export async function fillHwpx(template: Buffer, items: HwpxFillItem[]): Promise
   }
 
   const skippedMissing: string[] = []
-  const work: Array<{ question: string; lines: string[]; nq: string }> = []
+  let work: Array<{ question: string; lines: string[]; nq: string }> = []
   for (const it of items) {
     const answer = (it.answer ?? '').trim()
     if (!answer || answer.includes(MISSING_PREFIX)) {
@@ -751,6 +758,11 @@ export async function fillHwpx(template: Buffer, items: HwpxFillItem[]): Promise
     // "직위 (교수 / 학부생 / 기타)" 처럼 붙은 선택지 목록은 라벨 비교에서 뺀다
     const nq = norm(it.question.replace(/[(（][^()（）]*\/[^()（）]*[)）]/g, ''))
     work.push({ question: it.question, lines: splitLines(answer), nq })
+  }
+
+  // 추진계획 표를 입력에서 직접 만들 수 있으면 같은 내용을 글로 또 넣지 않는다
+  if (parseSchedule(parseSections(naturalInput).get('연구추진계획') ?? '').length && hanyangKind(Array.from(docs.values())) === 'plan') {
+    work = work.filter((w) => !/추진계획/.test(w.nq))
   }
 
   // 문항처럼 보이는 문단 (표에서 "머리글 행"인지 판별할 때 사용)
@@ -887,6 +899,51 @@ export async function fillHwpx(template: Buffer, items: HwpxFillItem[]): Promise
     i++
   }
 
+  // 연구계획서(14호)는 입력에 소제목이 있으면 서식 제목 아래에 원문을 직접 넣는다.
+  // LLM 이 뽑은 문항 이름과 생성 결과에 의존하지 않으므로 실행마다 달라지지 않는다.
+  if (hanyangKind(Array.from(docs.values())) === 'plan') {
+    const headings = cands.filter(
+      (c) => !closest(c.p, 'tc') && HEADING_RE.test(ownText(c.p)) && classifyPara(c.p, style) === 'content',
+    )
+    for (const block of planBlocks(naturalInput)) {
+      const h = headings.find((c) => block.heading.test(c.n))
+      if (!h) continue
+      let ref = h.p
+      for (const line of block.lines) ref = insertParaAfter(h.doc, ref, line)
+      usedP.add(h.p)
+      const mine = work.filter((w) => block.question.test(w.nq))
+      work = work.filter((w) => !mine.includes(w))
+      filled += Math.max(1, mine.length)
+    }
+  }
+
+  // 양식에 IRB 서식의 제목이 있으면 항목별로 정해 둔 제목 아래에 넣는다 (글자 유사도로는 다른 제목에 붙는다)
+  {
+    const headings = cands.filter(
+      (c) => !closest(c.p, 'tc') && HEADING_RE.test(ownText(c.p)) && classifyPara(c.p, style) === 'content',
+    )
+    // 전용 배치는 연구계획서(별지 14호) 구성일 때만. 다른 양식은 아래의 범용 매칭을 쓴다
+    const isPlanForm = headings.some((c) => c.n === '연구대상자') && headings.some((c) => c.n.includes('산출근거'))
+    const byHeading = new Map<Cand, typeof work>()
+    work = work.filter((w) => {
+      const rule = isPlanForm ? IRB_PLACEMENT.find(([q]) => q.test(w.nq)) : undefined
+      // "=" 로 시작하면 제목이 그 말과 똑같아야 한다 ("1) 연구대상자" 는 맞고 "4) 연구대상자 동의" 는 아님)
+      const h = rule && headings.find((c) => (rule[1].startsWith('=') ? c.n === rule[1].slice(1) : c.n.includes(rule[1])))
+      if (!h) return true
+      byHeading.set(h, [...(byHeading.get(h) ?? []), w])
+      return false
+    })
+    byHeading.forEach((ws, h) => {
+      let ref = h.p
+      for (const w of ws) {
+        const label = ws.length > 1 && !/^\[/.test(w.lines[0] ?? '') ? [`[${shortLabel(w.question)}]`] : []
+        for (const line of [...label, ...w.lines]) ref = insertParaAfter(h.doc, ref, line)
+        filled++
+      }
+      usedP.add(h.p)
+    })
+  }
+
   const findBest = (w: { nq: string }, threshold: number) => {
     let best = -1
     let bestScore = 0
@@ -1000,6 +1057,16 @@ export async function fillHwpx(template: Buffer, items: HwpxFillItem[]): Promise
   }
   for (const w of pending) unmatched.push({ question: w.question, lines: w.lines })
 
+  const hanyang = naturalInput.trim() ? hanyangKind(Array.from(docs.values())) : null
+  if (hanyang) {
+    const handled = applyHanyangForm(Array.from(docs.values()), hanyang, naturalInput, setParaText)
+    for (let i = unmatched.length - 1; i >= 0; i--) {
+      if (!handled(unmatched[i].question)) continue
+      unmatched.splice(i, 1)
+      filled++
+    }
+  }
+
   // 못 찾은 문항은 마지막 구역 끝에 모아서 붙인다
   if (unmatched.length > 0) {
     const doc = docs.get(sectionNames[sectionNames.length - 1])!
@@ -1033,6 +1100,25 @@ export async function fillHwpx(template: Buffer, items: HwpxFillItem[]): Promise
     unmatched: unmatched.map((u) => u.question),
   }
 }
+
+/** [문항(정규화)에 맞는 말, 서식 제목에 들어 있는 말]. 위에서부터 처음 맞는 규칙을 쓴다. */
+const IRB_PLACEMENT: Array<[RegExp, string]> = [
+  [/모집/, '연구대상자모집'],
+  [/산출근거|연구대상자수/, '산출근거'],
+  [/선정.*기준|제외기준|선정및제외/, '=연구대상자'],
+  [/철회|중도/, '자발적참여'],
+  [/동의.*(획득|서면화|방법|절차|면제)|정보전달/, '연구대상자동의'],
+  [/연구절차|시술/, '연구절차'],
+  [/관찰항목/, '관찰항목'],
+  [/자료분석|통계/, '자료분석'],
+  [/중지|탈락기준/, '탈락기준'],
+  [/개인정보|제3자/, '개인정보보호'],
+  [/취약/, '취약한'],
+  [/인체유래물/, '인체유래물보관'],
+  [/보관|폐기/, '자료보관'],
+  [/사례비|보상|안전대책|치료비/, '안전대책과보상'],
+  [/위험|이익/, '위험과이익'],
+]
 
 /**
  * "공동연구자 성명 / 소속 / 직위" → 그룹 "공동연구자" + 하위 라벨 [성명, 소속, 직위].

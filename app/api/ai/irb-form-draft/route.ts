@@ -18,6 +18,7 @@ import {
 import { buildProjectContext } from '@/lib/irb/projectContext'
 import { fitNaturalInput } from '@/lib/irb/naturalInput'
 import { verifyAnswer } from '@/lib/irb/grounding'
+import { parseSections, sectionAnswer } from '@/lib/irb/sectionCopy'
 
 export const maxDuration = 120
 
@@ -494,6 +495,11 @@ async function generateItemAnswers(
   // 사용자가 실제로 준 입력 전부 — AI 답변이 여기에 근거하는지 검증하는 기준
   const sourceText = [naturalLanguageInput, projectContext, ...Object.values(userAnswers)].join('\n')
 
+  // 입력에 같은 소제목이 있는 문항은 원문을 그대로 쓴다.
+  // 요약서는 줄여 써야 하므로 LLM 답이 없을 때만 원문을 쓴다.
+  const sections = parseSections(naturalLanguageInput, items.map((i) => i.question))
+  const isSummary = fileName.normalize('NFC').includes('요약')
+
   // 문항을 CHUNK_SIZE 단위로 나눠 처리
   for (let start = 0; start < items.length; start += CHUNK_SIZE) {
     const chunk = items.slice(start, start + CHUNK_SIZE)
@@ -523,6 +529,8 @@ async function generateItemAnswers(
       }
       // 2순위: 직접 입력값이 있으면 안전망으로 사용 (LLM이 누락했거나 차단됐을 때)
       if (!answer && direct) answer = direct
+      const copied = direct ? undefined : sectionAnswer(item.question, sections)
+      if (copied && (!isSummary || !answer || isMissing(answer))) answer = copied
       collected.push({ question: item.question, answer: answer ?? MISSING_MARKER })
     }
   }
