@@ -15,12 +15,13 @@
  *  4) 위치를 못 찾은 문항은 문서 맨 끝에 모아서 붙여 답변이 유실되지 않게 한다.
  *  원본의 서식(charPr/paraPr)·표 구조는 그대로 두고 텍스트만 건드린다.
  */
-import { applyHanyangForm, hanyangKind, parseSchedule, planBlocks } from './hanyangForm'
-import { parseSections } from '@/lib/irb/sectionCopy'
+import { applyHanyangForm, hanyangKind, parseSchedule, planBlocks, scheduleText } from './hanyangForm'
 import JSZip from 'jszip'
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom'
 
 export interface HwpxFillItem {
+  /** 사람이 고친 답 */
+  edited?: boolean
   question: string
   answer: string
 }
@@ -324,8 +325,10 @@ type CellKind = 'empty' | 'guide' | 'sublabels' | 'choices' | 'content'
 interface StyleInfo {
   blue: Set<string>
   darkAlt: Map<string, string>
+  /** 굵은 글자 스타일 → 같은 크기의 보통 글자 스타일 */
+  plain: Map<string, string>
 }
-const EMPTY_STYLE: StyleInfo = { blue: new Set(), darkAlt: new Map() }
+const EMPTY_STYLE: StyleInfo = { blue: new Set(), darkAlt: new Map(), plain: new Map() }
 
 function parseColor(v: string | null): [number, number, number] | null {
   const m = /^#?([0-9a-f]{6})$/i.exec(v ?? '')
@@ -340,6 +343,7 @@ function readStyleInfo(headerDoc: Document | null): StyleInfo {
   const darkAlt = new Map<string, string>()
   const serializer = new XMLSerializer()
   const entries: Array<{ id: string; sig: string; blue: boolean; dark: boolean }> = []
+  const weights: Array<{ id: string; bold: boolean; dark: boolean; same: string; height: string }> = []
   for (const pr of descendants(headerDoc.documentElement, 'charPr')) {
     const id = pr.getAttribute('id')
     if (id == null) continue
@@ -350,6 +354,10 @@ function readStyleInfo(headerDoc: Document | null): StyleInfo {
     const clone = pr.cloneNode(true) as Element
     clone.removeAttribute('id')
     clone.removeAttribute('textColor')
+    const noBold = clone.cloneNode(true) as Element
+    const boldEls = childEls(noBold, 'bold')
+    boldEls.forEach((b) => noBold.removeChild(b))
+    weights.push({ id, bold: boldEls.length > 0, dark: isDark, same: serializer.serializeToString(noBold), height: pr.getAttribute('height') ?? '' })
     entries.push({ id, sig: serializer.serializeToString(clone), blue: isBlue, dark: isDark })
   }
   for (const e of entries) {
@@ -358,7 +366,14 @@ function readStyleInfo(headerDoc: Document | null): StyleInfo {
     const alt = entries.find((o) => o.dark && o.sig === e.sig)
     if (alt) darkAlt.set(e.id, alt.id)
   }
-  return { blue, darkAlt }
+  const plain = new Map<string, string>()
+  for (const w of weights) {
+    if (!w.bold) continue
+    const normal = weights.filter((o) => !o.bold && o.dark)
+    const alt = normal.find((o) => o.same === w.same) ?? normal.find((o) => o.height === w.height)
+    if (alt) plain.set(w.id, alt.id)
+  }
+  return { blue, darkAlt, plain }
 }
 
 /** 문단의 글자가 전부 파란색인가 (양식의 안내 문구 관례) */
@@ -748,6 +763,7 @@ export async function fillHwpx(
   }
 
   const skippedMissing: string[] = []
+  const edits = items.filter((i) => i.edited && i.answer?.trim()).map((i) => ({ question: i.question, answer: i.answer.trim() }))
   let work: Array<{ question: string; lines: string[]; nq: string }> = []
   for (const it of items) {
     const answer = (it.answer ?? '').trim()
@@ -761,7 +777,7 @@ export async function fillHwpx(
   }
 
   // 추진계획 표를 입력에서 직접 만들 수 있으면 같은 내용을 글로 또 넣지 않는다
-  if (parseSchedule(parseSections(naturalInput).get('연구추진계획') ?? '').length && hanyangKind(Array.from(docs.values())) === 'plan') {
+  if (parseSchedule(scheduleText(naturalInput, edits)).length && hanyangKind(Array.from(docs.values())) === 'plan') {
     work = work.filter((w) => !/추진계획/.test(w.nq))
   }
 
@@ -912,11 +928,14 @@ export async function fillHwpx(
     const headings = cands.filter(
       (c) => !closest(c.p, 'tc') && HEADING_RE.test(ownText(c.p)) && classifyPara(c.p, style) === 'content',
     )
-    for (const block of planBlocks(naturalInput)) {
+    for (const block of planBlocks(naturalInput, edits)) {
       const h = headings.find((c) => block.heading.test(c.n))
       if (!h) continue
       let ref = h.p
-      for (const line of block.lines) ref = insertParaAfter(h.doc, ref, line)
+      for (const line of block.lines) {
+        ref = insertParaAfter(h.doc, ref, line)
+        unbold(ref, style)
+      }
       usedP.add(h.p)
       const mine = work.filter((w) => block.question.test(w.nq))
       work = work.filter((w) => !mine.includes(w))
@@ -944,7 +963,10 @@ export async function fillHwpx(
       let ref = h.p
       for (const w of ws) {
         const label = ws.length > 1 && !/^\[/.test(w.lines[0] ?? '') ? [`[${shortLabel(w.question)}]`] : []
-        for (const line of [...label, ...w.lines]) ref = insertParaAfter(h.doc, ref, line)
+        for (const line of [...label, ...w.lines]) {
+          ref = insertParaAfter(h.doc, ref, line)
+          unbold(ref, style)
+        }
         filled++
       }
       usedP.add(h.p)
@@ -1066,7 +1088,7 @@ export async function fillHwpx(
 
   const hanyang = naturalInput.trim() ? hanyangKind(Array.from(docs.values())) : null
   if (hanyang) {
-    const handled = applyHanyangForm(Array.from(docs.values()), hanyang, naturalInput, setParaText)
+    const handled = applyHanyangForm(Array.from(docs.values()), hanyang, naturalInput, setParaText, edits)
     for (let i = unmatched.length - 1; i >= 0; i--) {
       if (!handled(unmatched[i].question)) continue
       unmatched.splice(i, 1)
@@ -1540,6 +1562,14 @@ function fillBlankGrid(
 
 function hasNonTextContent(p: Element): boolean {
   return descendants(p, 'tbl').length > 0 || descendants(p, 'pic').length > 0
+}
+
+/** 제목 뒤에 넣은 본문 문단은 제목의 굵은 서식을 물려받으므로 보통 글씨로 바꾼다 */
+function unbold(p: Element, style: StyleInfo) {
+  for (const run of childEls(p, 'run')) {
+    const alt = style.plain.get(run.getAttribute('charPrIDRef') ?? '')
+    if (alt) run.setAttribute('charPrIDRef', alt)
+  }
 }
 
 /** 안내문을 지운 문단이 파란 글씨라면, 같은 서식의 어두운 스타일로 바꾼다 (답변이 파랗게 보이지 않도록). */

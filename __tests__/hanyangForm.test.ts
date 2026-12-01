@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest'
 import JSZip from 'jszip'
 import { fillHwpx } from '@/lib/export/fillHwpx'
 import { parseSchedule } from '@/lib/export/hanyangForm'
+import { applyAnswers } from '@/lib/irb/draftStore'
 
 const NS = 'xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"'
 const p = (...ts: string[]) => `<hp:p>${ts.map((t) => `<hp:run charPrIDRef="0"><hp:t>${t}</hp:t></hp:run>`).join('')}</hp:p>`
@@ -95,5 +96,52 @@ describe('요약서 "연구 > 방법" 표', () => {
       ['연구', '배경 및 목적', '배경', '목적', '방법', '절차', '관찰', '분석', '기타'],
     )
     expect(r.unmatched).toEqual([])
+  })
+})
+
+describe('요약서 방법 칸', () => {
+  it('소제목만 남아 있으면 입력 원문으로 채우고, 못 넣은 방법 답은 끝에 붙이지 않는다', async () => {
+    const body = p('별지 제16호') + tbl(
+      tc(0, 0, p('방법')) + tc(0, 1, p('1. 연구절차'), p(''), p('2. 관찰항목'), p(''), p('3. 자료분석과 통계적 방법')),
+      tc(1, 0, p('대상자 선정 및 제외기준')) + tc(1, 1, p('')),
+    )
+    const input = '연구절차\n\n절차 원문\n\n관찰 항목\n\n관찰 원문\n\n자료분석 및 통계적 방법\n\n분석 원문\n'
+    const { r, text } = await run(body, input, [{ question: '방법', answer: '소제목 없는 LLM 답' }])
+    expect(text).toContain('절차 원문')
+    expect(text).toContain('관찰 원문')
+    expect(text).toContain('분석 원문')
+    expect(text).not.toContain('LLM 답')
+    expect(r.unmatched).toEqual([])
+  })
+})
+
+describe('사람이 고친 답(반려 반영)', () => {
+  const body = ['별지 제14호', '1) 연구대상자', '2) 관찰 항목'].map((t) => p(t)).join('')
+  const input = '연구대상자 선정기준\n\n성인\n\n관찰 항목\n\n옛 신호\n'
+  const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean)
+
+  it('입력 원문보다 우선해서 문서에 들어간다', async () => {
+    const { text } = await run(body, input, [{ question: '관찰 항목', answer: '고친 신호', edited: true } as never])
+    expect(lines(text)).toEqual(['별지 제14호', '1) 연구대상자', '성인', '2) 관찰 항목', '고친 신호'])
+  })
+
+  it('저장하면 edited 표시가 남고, 다른 문항은 그대로다', () => {
+    const out = applyAnswers(
+      { sections: [{ fileName: 'a', items: [{ question: 'q1', answer: 'x' }, { question: 'q2', answer: 'y' }] }], rawText: '' },
+      [{ fileName: 'a', question: 'q1', answer: 'z', edited: true }],
+    )
+    expect(out.sections[0].items).toEqual([{ question: 'q1', answer: 'z', edited: true }, { question: 'q2', answer: 'y' }])
+  })
+})
+
+describe('제목 아래에 넣은 본문', () => {
+  it('제목의 굵은 서식을 물려받지 않는다', async () => {
+    const zip = new JSZip()
+    zip.file('Contents/header.xml', '<hh:head xmlns:hh="x"><hh:charPr id="0" height="1000" textColor="#000000"><hh:bold/></hh:charPr><hh:charPr id="1" height="1000" textColor="#000000"/></hh:head>')
+    zip.file('Contents/section0.xml', `<?xml version="1.0"?><hs:sec ${NS}>${p('별지 제14호')}${p('2) 관찰 항목')}</hs:sec>`)
+    const r = await fillHwpx(await zip.generateAsync({ type: 'nodebuffer' }), [], '관찰 항목\n\n신호\n')
+    const xml = await (await JSZip.loadAsync(r.buffer)).files['Contents/section0.xml'].async('text')
+    expect(xml).toMatch(/charPrIDRef="1"><hp:t>신호/)
+    expect(xml).toMatch(/charPrIDRef="0"><hp:t>2\) 관찰 항목/)
   })
 })

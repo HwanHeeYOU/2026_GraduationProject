@@ -47,6 +47,10 @@ export default function ReviewClient({
   // 답변 직접 수정 상태
   const [editing, setEditing] = useState<{ fileName: string; question: string; text: string } | null>(null)
   const [savingEdit, setSavingEdit] = useState(false)
+  // IRB 반려 사유 → AI 수정안 (수정안은 편집창에 넣고, 사람이 저장해야 반영된다)
+  const [rejectReason, setRejectReason] = useState('')
+  const [revising, setRevising] = useState(false)
+  const [reviseNote, setReviseNote] = useState<string | null>(null)
 
   // DB 데이터가 없으면 sessionStorage 폴백
   useEffect(() => {
@@ -176,6 +180,38 @@ export default function ReviewClient({
       setPatchError('서버 오류가 발생했습니다. 다시 시도해 주세요.')
     } finally {
       setSavingEdit(false)
+    }
+  }
+
+  const startEdit = (next: { fileName: string; question: string; text: string }) => {
+    setEditing(next)
+    setRejectReason('')
+    setReviseNote(null)
+  }
+
+  const handleRevise = async () => {
+    if (!editing || !rejectReason.trim()) return
+    setRevising(true)
+    setReviseNote(null)
+    try {
+      const res = await fetch(`/api/projects/${projectId}/draft/revise`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileName: editing.fileName, question: editing.question, reason: rejectReason }),
+      })
+      const d = await res.json().catch(() => ({})) as { suggestion?: string; unknownNumbers?: string[]; message?: string }
+      if (!res.ok || !d.suggestion) {
+        setReviseNote(d.message ?? '수정안 생성에 실패했습니다.')
+        return
+      }
+      setEditing({ ...editing, text: d.suggestion })
+      setReviseNote(d.unknownNumbers?.length
+        ? `입력에 없는 숫자가 있습니다: ${d.unknownNumbers.join(', ')} — 확인 후 저장하세요.`
+        : '수정안을 넣었습니다. 내용을 확인하고 저장하세요.')
+    } catch {
+      setReviseNote('서버 오류가 발생했습니다. 다시 시도해 주세요.')
+    } finally {
+      setRevising(false)
     }
   }
 
@@ -397,14 +433,14 @@ export default function ReviewClient({
                               {!isEditing && (
                                 <button
                                   type="button"
-                                  onClick={() => setEditing({
+                                  onClick={() => startEdit({
                                     fileName: sec.fileName,
                                     question: item.question,
                                     text: itemMissing ? '' : item.answer,
                                   })}
                                   className="flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200 transition-colors"
                                 >
-                                  <Pencil size={11} /> 직접 수정
+                                  <Pencil size={11} /> 수정 · 반려 반영
                                 </button>
                               )}
                             </div>
@@ -412,6 +448,23 @@ export default function ReviewClient({
 
                             {isEditing ? (
                               <div className="space-y-2">
+                                <div className="flex gap-2">
+                                  <input
+                                    value={rejectReason}
+                                    onChange={(e) => setRejectReason(e.target.value)}
+                                    placeholder="IRB 반려 사유 (선택) — 입력하면 AI가 수정안을 만듭니다"
+                                    className="glass-input flex-1 px-3 py-2 rounded-lg text-sm text-white placeholder-slate-500 outline-none border border-red-500/20"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={handleRevise}
+                                    disabled={revising || !rejectReason.trim()}
+                                    className="glass-button shrink-0 px-3 py-1.5 rounded-lg text-xs text-slate-200 disabled:opacity-40"
+                                  >
+                                    {revising ? '작성 중...' : 'AI 수정안 받기'}
+                                  </button>
+                                </div>
+                                {reviseNote && <p className="text-xs text-amber-300">{reviseNote}</p>}
                                 <textarea
                                   value={editing.text}
                                   onChange={(e) => setEditing({ ...editing, text: e.target.value })}
@@ -431,7 +484,7 @@ export default function ReviewClient({
                                   <button
                                     type="button"
                                     onClick={handleSaveEdit}
-                                    disabled={savingEdit || !editing.text.trim()}
+                                    disabled={savingEdit || revising || !editing.text.trim()}
                                     className="cta-primary px-3 py-1.5 rounded-lg text-xs text-white font-medium disabled:opacity-40"
                                   >
                                     {savingEdit ? '저장 중...' : '저장'}

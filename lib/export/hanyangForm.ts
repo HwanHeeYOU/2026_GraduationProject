@@ -124,6 +124,12 @@ function fillSchedule(doc: Document, years: PlanYear[], setText: SetText): boole
   return true
 }
 
+/** 추진계획 표에 쓸 글. 사람이 고친 답이 있으면 그것 (표로 못 만들면 그 답이 글로 들어간다) */
+export function scheduleText(input: string, edits: Edit[] = []): string {
+  const edited = edits.find((e) => /추진계획/.test(sectionKey(e.question)))
+  return edited ? edited.answer : parseSections(input).get('연구추진계획') ?? ''
+}
+
 // ── 체크박스 ──────────────────────────────────────────────
 // 상자(□)·라벨·괄호가 서로 다른 <t> 에 나뉘어 있으므로 문단의 글 전체에서 위치를 찾아 바꾼다
 const joined = (p: Element) => all(p, 't').map((t) => t.textContent ?? '').join('')
@@ -207,6 +213,7 @@ export function applyHanyangForm(
   kind: HanyangKind,
   input: string,
   setText: SetText,
+  edits: Edit[] = [],
 ): (question: string) => boolean {
   const done: RegExp[] = []
   const s = parseSections(input)
@@ -236,7 +243,7 @@ export function applyHanyangForm(
   }
 
   if (kind === 'plan') {
-    if (fillSchedule(doc, parseSchedule(s.get('연구추진계획') ?? ''), setText)) done.push(/추진계획/)
+    if (fillSchedule(doc, parseSchedule(scheduleText(input, edits)), setText)) done.push(/추진계획/)
     return (q) => done.some((r) => r.test(q))
   }
 
@@ -263,6 +270,30 @@ export function applyHanyangForm(
       setText(doc, ref, line)
     })
     done.push(question)
+  }
+  // "방법" 칸에 소제목만 남아 있으면 입력 원문으로 채운다 (LLM 답은 소제목 구분이 실행마다 달라 칸에 못 들어갈 수 있다)
+  const method = rightOf('방법')
+  const parts: Array<[string, string | undefined]> = [
+    ['1. 연구절차', s.get('연구절차')],
+    ['2. 관찰항목', s.get('관찰항목')],
+    ['3. 자료분석과 통계적 방법', s.get('자료분석및통계적방법')],
+  ]
+  const editedMethod = edits.find((e) => /^(연구)?방법/.test(sectionKey(e.question)))
+  if (method && parts.every(([, v]) => v) && flat(textOf(method)) === flat(parts.map(([h]) => h).join(''))) {
+    const sub = kids(method, 'subList')[0]
+    const paras = kids(sub, 'p')
+    paras.slice(1).forEach((p) => sub.removeChild(p))
+    let ref = paras[0]
+    const lines = editedMethod ? editedMethod.answer.split('\n') : parts.flatMap(([h, v]) => [h, ...v!.split('\n')])
+    lines.forEach((line, i) => {
+      if (i > 0) {
+        const next = ref.cloneNode(true) as Element
+        sub.appendChild(next)
+        ref = next
+      }
+      setText(doc, ref, line)
+    })
+    done.push(/^\s*(연구\s*)?방법|연구\s*절차|관찰\s*항목|자료\s*분석/)
   }
   fillIfBlank('성명', s.get('연구책임자성명'), /책임자.*성명/)
   fillIfBlank('대상자선정및제외기준', sectionAnswer('대상자 선정 및 제외기준', s), /선정.*제외|선정기준|제외기준/)
@@ -299,8 +330,14 @@ export interface PlanBlock {
   lines: string[]
 }
 
+/** 사람이 고친 문항과 그 답 */
+export interface Edit {
+  question: string
+  answer: string
+}
+
 /** 입력에 내용이 있는 서식 제목과 그 원문. 소제목이 여럿이면 [소제목] 을 붙여 구분한다. */
-export function planBlocks(input: string): PlanBlock[] {
+export function planBlocks(input: string, edits: Edit[] = []): PlanBlock[] {
   const s = parseSections(input)
   return PLAN_BLOCKS.flatMap(([heading, question, names]) => {
     const found = names.flatMap((name) => {
@@ -308,6 +345,12 @@ export function planBlocks(input: string): PlanBlock[] {
       return v ? [{ name, v }] : []
     })
     if (found.length === 0) return []
+    // 고친 답이 소제목 하나와 대응하면 그 부분만 바꾼다. 대응하지 않으면 원문 배치를 하지 않고 검토 화면의 답을 그대로 쓴다
+    for (const e of edits.filter((x) => question.test(sectionKey(x.question)))) {
+      const part = found.length === 1 ? found[0] : found.find((f) => sectionKey(f.name) === sectionKey(e.question))
+      if (!part) return []
+      part.v = e.answer
+    }
     const lines = found.flatMap(({ name, v }) => [...(found.length > 1 ? [`[${name}]`] : []), ...v.split('\n')])
     return [{ heading, question, lines }]
   })

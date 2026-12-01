@@ -59,7 +59,8 @@ export interface IRBUserInput {
 export interface IRBFormDraftOutput {
   sections: Array<{
     fileName: string
-    items: Array<{ question: string; answer: string }>
+    /** edited: 검토 화면에서 사람이 고쳐 저장한 답. HWPX 에서 입력 원문 배치보다 우선한다 */
+    items: Array<{ question: string; answer: string; edited?: boolean }>
   }>
   rawText: string  // 복사용 전체 텍스트
 }

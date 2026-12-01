@@ -41,7 +41,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     return NextResponse.json({ error: 'BadRequest', message: '생성된 초안이 없습니다.' }, { status: 400 })
   }
 
-  const next = applyAnswers(stored.output, [{ fileName, question, answer: answer.trim() }])
+  const next = applyAnswers(stored.output, [{ fileName, question, answer: answer.trim(), edited: true }])
   await prisma.project.update({
     where: { id: project.id },
     data: { draftOutputJson: JSON.stringify(next) },

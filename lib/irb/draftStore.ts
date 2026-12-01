@@ -109,14 +109,15 @@ export function buildRawText(sections: IRBFormDraftOutput['sections']): string {
 /** 지정한 (파일, 문항) 의 답변만 교체한다. 나머지는 절대 건드리지 않는다. */
 export function applyAnswers(
   output: IRBFormDraftOutput,
-  updates: Array<{ fileName: string; question: string; answer: string }>,
+  updates: Array<{ fileName: string; question: string; answer: string; edited?: boolean }>,
 ): IRBFormDraftOutput {
-  const map = new Map(updates.map((u) => [itemKey(u.fileName, u.question), u.answer]))
+  const map = new Map(updates.map((u) => [itemKey(u.fileName, u.question), u]))
   const sections = output.sections.map((sec) => ({
     fileName: sec.fileName,
     items: sec.items.map((item) => {
       const next = map.get(itemKey(sec.fileName, item.question))
-      return next === undefined ? item : { question: item.question, answer: next }
+      if (next === undefined) return item
+      return { question: item.question, answer: next.answer, ...(next.edited ? { edited: true } : {}) }
     }),
   }))
   return { sections, rawText: buildRawText(sections) }
